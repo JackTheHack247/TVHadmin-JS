@@ -41,8 +41,7 @@ fi
 
 echo ""
 echo "Menu entry: TVHadmin"
-echo "Start now:  python3 $APP"
-echo "  or:       sh $DIR/start-vlc-helper.sh --player"
+echo "Start now:  sh $DIR/start-vlc-helper.sh"
 echo ""
 echo "Uses TVHeadend at http://127.0.0.1:9981/static/TVHadmin-JS/"
 echo "Override with:  export TVHADMIN_URL=http://127.0.0.1:9981/static/TVHadmin-JS/now.html"

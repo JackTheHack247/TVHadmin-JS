@@ -10,9 +10,10 @@ Usage:
 
 Requires: vlc in PATH
 
-Backspace toggle (needs python3-evdev, wmctrl, xdotool, x11-utils; user in group input):
-  watching VLC  -> press F in VLC (leave fullscreen), raise Pale Moon, focus TVHadmin menu
-  on the menu   -> bring VLC back and press F (fullscreen again)
+Keys while VLC is open (needs python3-evdev; user in group input):
+  Esc        -> close VLC completely and return to the menu (arrows work there)
+  Backspace  -> leave VLC fullscreen, show the menu, video keeps playing
+  Arrow keys -> change channel (or shuttle a recording) while the picture is up
 """
 from __future__ import print_function
 
@@ -35,7 +36,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 DEFAULT_PORT = 8765
 BIND = "127.0.0.1"
 APP_WM_CLASS = "tvhremote"
-VERSION = "17"
+VERSION = "18"
 
 STREAM_PATH = re.compile(
     r"^/(?:play/ticket/(?:stream/|dvrfile/)|dvrfile/|stream/(?:channel|file|channelid|channelnumber|channelname)/)",
@@ -567,7 +568,12 @@ def launch_vlc(url, title=None, fullscreen=True, small_screen=False, radio=False
         play_id = _play_counter
         set_tv_ui_mode("video")
         stop_vlc()
-        cmd = ["vlc", "--no-one-instance", "--no-playlist-enqueue", "--no-qt-privacy-ask"]
+        cmd = [
+            "vlc", "--no-one-instance", "--no-playlist-enqueue", "--no-qt-privacy-ask",
+            # Esc must quit. VLC's own default is "leave fullscreen", which leaves
+            # the window focused so the menu never sees Esc or the arrow keys.
+            "--key-quit=Esc", "--key-leave-fullscreen=Unset",
+        ]
         if fullscreen:
             cmd.append("--fullscreen")
         if small_screen:
@@ -595,7 +601,12 @@ def launch_vlc(url, title=None, fullscreen=True, small_screen=False, radio=False
         if vlc_log:
             vlc_log.close()
         _vlc_fullscreen = fullscreen
+        proc = _vlc_proc
     threading.Thread(target=_focus_vlc_after_play, args=(play_id,), daemon=True).start()
+    if proc is not None:
+        threading.Thread(
+            target=_on_external_vlc_exit, args=(proc, play_id), name="tvhadmin-vlc-exit", daemon=True
+        ).start()
 
 
 # ---------------------------------------------------------------- Backspace toggle
@@ -624,44 +635,202 @@ def consume_hotkey_action():
         return action
 
 
+_arrow_handler = None
+_input_devices = []
+_want_key_grab = False
+_keys_grabbed = False
+_grab_hold = False
+_grab_failed_logged = False
+
+
+def set_arrow_handler(fn):
+    """In-process player receives arrows itself so VLC cannot swallow them."""
+    global _arrow_handler
+    _arrow_handler = fn
+
+
+def _deliver_arrow(name):
+    handler = _arrow_handler
+    if handler:
+        try:
+            handler(name)
+            return
+        except Exception as exc:
+            log_event("Arrow key error: %s" % exc)
+    set_hotkey_action(name)
+
+
 def set_tv_ui_mode(mode):
-    global _tv_ui_mode
-    if mode in ("video", "menu"):
-        _tv_ui_mode = mode
+    global _tv_ui_mode, _want_key_grab, _grab_hold
+    if mode not in ("video", "menu"):
+        return
+    _tv_ui_mode = mode
+    if mode == "video":
+        _grab_hold = False
+        _want_key_grab = True
+    elif not _grab_hold:
+        _want_key_grab = False
+
+
+def release_keyboard():
+    """Drop an exclusive grab so quitting the helper cannot leave the keyboard dead."""
+    global _want_key_grab, _grab_hold, _keys_grabbed
+    _grab_hold = False
+    _want_key_grab = False
+    for dev in list(_input_devices):
+        try:
+            dev.ungrab()
+        except Exception:
+            pass
+    _keys_grabbed = False
+
+
+def _apply_key_grab():
+    """Hold the keyboard while VLC is up so Esc and the arrows do not go to VLC.
+
+    Called only from the hotkey thread. VLC's fullscreen window otherwise takes
+    Esc ("leave fullscreen") and the arrow keys, and the menu never sees them.
+    """
+    global _keys_grabbed, _grab_failed_logged
+    want = bool(_want_key_grab) and bool(_input_devices)
+    if want == _keys_grabbed:
+        return
+    failed = False
+    for dev in list(_input_devices):
+        try:
+            if want:
+                dev.grab()
+            else:
+                dev.ungrab()
+        except OSError as exc:
+            failed = True
+            if want and not _grab_failed_logged:
+                _grab_failed_logged = True
+                log_event("Could not hold the keyboard (%s). Esc still closes VLC." % exc)
+    _keys_grabbed = want
+    if want and not failed:
+        _grab_failed_logged = False
+
+
+def _wait_hotkey_consumed(timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        with _state_lock:
+            pending = _hotkey_action
+        if not pending:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _finish_menu_handoff(reason):
+    """Tell the page it is on the menu, then release the keyboard so arrows work there."""
+    global _grab_hold, _want_key_grab
+    _grab_hold = True
+    set_tv_ui_mode("menu")
+    set_hotkey_action("menu")
+    _wait_hotkey_consumed(1.2)
+    time.sleep(0.2)
+    _grab_hold = False
+    _want_key_grab = False
+    # The hotkey thread applies the release on its next pass (up to 0.2s).
+    time.sleep(0.35)
+    log_event(reason)
+
+
+def playback_is_running():
+    if _play_backend:
+        try:
+            return bool(_play_backend.is_playing())
+        except Exception:
+            return False
+    proc = _vlc_proc
+    if proc is not None and proc.poll() is None:
+        return True
+    try:
+        return bool(vlc_window_exists())
+    except Exception:
+        return False
+
+
+def _do_escape():
+    global _busy
+    try:
+        if _play_backend:
+            _play_backend.stop()
+        else:
+            stop_vlc()
+        _finish_menu_handoff("Escape -> VLC closed, menu in front")
+        if not _play_backend:
+            raised = raise_browser_window()
+            if not raised:
+                log_event("Could not find the Pale Moon window — see the checks at the top of this log")
+    except Exception as exc:
+        log_event("Escape error: %s" % exc)
+    finally:
+        _busy = False
+
+
+def on_escape(event_ts=None):
+    global _busy, _last_press_ts
+    ts = event_ts if event_ts else time.time()
+    if ts - _last_press_ts < HOTKEY_DEBOUNCE_SEC:
+        return
+    if _tv_ui_mode != "video" and not playback_is_running():
+        return
+    _last_press_ts = ts
+    if _busy:
+        log_event("Escape ignored (still switching)")
+        return
+    _busy = True
+    log_event("Escape pressed (currently on %s)" % _tv_ui_mode)
+    threading.Thread(target=_do_escape, daemon=True).start()
+
+
+def _on_external_vlc_exit(proc, play_id):
+    """If VLC quits on its own (Esc inside VLC), still return to the menu."""
+    try:
+        proc.wait()
+    except Exception:
+        return
+    if play_id != _play_counter:
+        return
+    if _tv_ui_mode != "video":
+        return
+    log_event("VLC exited")
+    on_escape()
 
 
 def _do_toggle():
-    global _tv_ui_mode, _busy
+    global _busy
     try:
         if _play_backend:
             if _tv_ui_mode == "menu" and _play_backend.is_playing():
-                _tv_ui_mode = "video"
+                set_tv_ui_mode("video")
                 _play_backend.show_video()
                 set_hotkey_action("video")
                 log_event("Backspace -> video")
             else:
-                _tv_ui_mode = "menu"
                 _play_backend.show_menu()
-                set_hotkey_action("menu")
-                log_event("Backspace -> menu")
+                _finish_menu_handoff("Backspace -> menu")
             return
         if _tv_ui_mode == "menu" and vlc_window_exists():
-            _tv_ui_mode = "video"
+            set_tv_ui_mode("video")
             ok = restore_vlc_video()
             set_hotkey_action("video")
             log_event("Backspace -> video (VLC in front=%s)" % ok)
             return
-        _tv_ui_mode = "menu"
         if vlc_window_exists():
             pressed_f, raised = leave_vlc_for_menu()
-            log_event(
+            _finish_menu_handoff(
                 "Backspace -> menu (pressed F in VLC=%s, Pale Moon in front=%s)"
                 % (pressed_f, raised)
             )
         else:
             raised = raise_browser_window()
-            log_event("Backspace -> menu (no VLC running, Pale Moon in front=%s)" % raised)
-        set_hotkey_action("menu")
+            _finish_menu_handoff(
+                "Backspace -> menu (no VLC running, Pale Moon in front=%s)" % raised
+            )
         if not raised:
             log_event("Could not find the Pale Moon window — see the checks at the top of this log")
     except Exception as exc:
@@ -685,7 +854,7 @@ def on_backspace(event_ts=None):
 
 
 def _evdev_hotkey_loop():
-    global _hotkeys_enabled
+    global _hotkeys_enabled, _input_devices
     try:
         import evdev
         from evdev import ecodes, list_devices
@@ -698,7 +867,7 @@ def _evdev_hotkey_loop():
         try:
             dev = evdev.InputDevice(path)
             keys = dev.capabilities().get(ecodes.EV_KEY, [])
-            if ecodes.KEY_BACKSPACE in keys or ecodes.KEY_UP in keys:
+            if ecodes.KEY_BACKSPACE in keys or ecodes.KEY_UP in keys or ecodes.KEY_ESC in keys:
                 devices.append(dev)
         except OSError:
             continue
@@ -709,33 +878,49 @@ def _evdev_hotkey_loop():
         )
         return
 
+    _input_devices = devices
     _hotkeys_enabled = True
     log_event("Backspace hotkey ON (%s)" % ", ".join(d.name for d in devices))
+    esc_codes = []
+    for name in ("KEY_ESC", "KEY_EXIT"):
+        code = getattr(ecodes, name, None)
+        if code is not None:
+            esc_codes.append(code)
+    arrows = {}
+    for name, action in (
+        ("KEY_UP", "ArrowUp"),
+        ("KEY_DOWN", "ArrowDown"),
+        ("KEY_LEFT", "ArrowLeft"),
+        ("KEY_RIGHT", "ArrowRight"),
+        ("KEY_CHANNELUP", "ArrowUp"),
+        ("KEY_CHANNELDOWN", "ArrowDown"),
+    ):
+        code = getattr(ecodes, name, None)
+        if code is not None:
+            arrows[code] = action
     while True:
+        _apply_key_grab()
         try:
-            ready, _, _ = select.select(devices, [], [], 1.0)
+            ready, _, _ = select.select(devices, [], [], 0.2)
         except (OSError, ValueError):
-            time.sleep(1.0)
+            time.sleep(0.5)
             continue
         for dev in ready:
             try:
                 for event in dev.read():
                     if event.type != ecodes.EV_KEY or event.value != 1:
                         continue
+                    if event.code in esc_codes:
+                        on_escape(event.timestamp())
+                        continue
                     if event.code == ecodes.KEY_BACKSPACE:
                         on_backspace(event.timestamp())
                         continue
-                    if _tv_ui_mode != "video" or _play_backend:
+                    if _tv_ui_mode != "video":
                         continue
-                    arrows = {
-                        ecodes.KEY_UP: "ArrowUp",
-                        ecodes.KEY_DOWN: "ArrowDown",
-                        ecodes.KEY_LEFT: "ArrowLeft",
-                        ecodes.KEY_RIGHT: "ArrowRight",
-                    }
                     action = arrows.get(event.code)
                     if action:
-                        set_hotkey_action(action)
+                        _deliver_arrow(action)
             except (OSError, BlockingIOError):
                 continue
 
@@ -950,6 +1135,7 @@ def run_helper(port=DEFAULT_PORT):
 
 
 def stop_helper():
+    release_keyboard()
     if _server:
         threading.Thread(target=_server.shutdown, daemon=True).start()
 
@@ -967,6 +1153,7 @@ def main():
     try:
         run_helper(port)
     except KeyboardInterrupt:
+        release_keyboard()
         log_event("Stopped")
 
 

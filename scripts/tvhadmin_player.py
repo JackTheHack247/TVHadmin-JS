@@ -201,6 +201,7 @@ class PlayerApp(object):
 
         self._make_vlc()
         helper.set_play_backend(self.backend)
+        helper.set_arrow_handler(lambda name: self.idle(self._arrow_from_helper, name))
         helper.set_ui_log(lambda line: print(line, file=sys.__stderr__))
 
         threading.Thread(target=self._run_helper, daemon=True).start()
@@ -569,12 +570,17 @@ python3 scripts/tvhadmin_player.py</pre>
                 pass
         self.backend.set_playing(False)
         self.show_menu()
+        self._run_js("if (window.enter_external_tv_menu_mode) enter_external_tv_menu_mode();")
 
     def show_menu(self):
         self._stop_shuttle()
         self.stack.set_visible_child_name("menu")
         try:
-            self.window.get_window().raise_()
+            self.window.present()
+        except Exception:
+            pass
+        try:
+            self.webview.grab_focus()
         except Exception:
             pass
         return False
@@ -592,11 +598,54 @@ python3 scripts/tvhadmin_player.py</pre>
     def _on_vlc_error(self, event):
         self.helper.log_event("VLC error — check the stream / aerial")
 
+    def _arrow_from_helper(self, name):
+        """Arrows while the picture is up. VLC's window does not get these keys."""
+        if self.stack.get_visible_child_name() != "video":
+            return False
+        if name not in ("ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"):
+            return False
+        if self._is_recording:
+            self.handle_rec_arrow(name)
+        else:
+            self._run_js("if (window.handle_watch_key) handle_watch_key('%s')" % name)
+        return False
+
+    def _close_to_menu(self):
+        """Esc: stop playback and put the keyboard on the menu."""
+        try:
+            self.helper.set_tv_ui_mode("menu")
+        except Exception:
+            pass
+        self.stop_media()
+        self._run_js("if (window.enter_external_tv_menu_mode) enter_external_tv_menu_mode();")
+        return False
+
+    def _helper_has_keys(self):
+        try:
+            return bool(self.helper.hotkeys_enabled())
+        except Exception:
+            return False
+
     def _on_key(self, widget, event):
         key = event.keyval
         Gdk = self.Gdk
-        if key in (Gdk.KEY_Escape, Gdk.KEY_BackSpace):
-            self.helper.on_backspace()
+        hot = self._helper_has_keys()
+        if key == Gdk.KEY_Escape:
+            # Esc closes VLC. On the menu, with nothing playing, the page handles it.
+            playing = False
+            try:
+                playing = bool(self.backend.is_playing())
+            except Exception:
+                playing = False
+            on_video = self.stack.get_visible_child_name() == "video"
+            if not playing and not on_video:
+                return False
+            if not hot:
+                self._close_to_menu()
+            return True
+        if key == Gdk.KEY_BackSpace:
+            if not hot:
+                self.helper.on_backspace()
             return True
         if key == Gdk.KEY_F11:
             if self.window.is_fullscreen():
@@ -619,10 +668,12 @@ python3 scripts/tvhadmin_player.py</pre>
         name = arrows.get(key)
         if not name:
             return False
+        if hot:
+            return True
         if self._is_recording:
             self.handle_rec_arrow(name)
         else:
-            self._run_js("handle_watch_key('%s')" % name)
+            self._run_js("if (window.handle_watch_key) handle_watch_key('%s')" % name)
         return True
 
     def _on_quit(self, *args):

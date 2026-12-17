@@ -67,7 +67,8 @@ class TvhadminVlcApp(object):
         ttk.Label(top, textvariable=self.status_var).pack(anchor=tk.W)
         ttk.Label(
             top,
-            text="Backspace: presses F in VLC (leave fullscreen), opens Pale Moon menu. Backspace again returns to VLC. "
+            text="Esc closes VLC and returns to the menu so the arrow keys work there. "
+            "Backspace leaves the picture playing and opens the menu. "
             "This window minimizes itself after a few seconds; click it in the taskbar to see the log.",
             wraplength=440,
         ).pack(anchor=tk.W, pady=(4, 0))

@@ -334,7 +334,7 @@ function show_vlc_launch_hint(absUrl, mode) {
   if (mode === 'helper') {
     body =
       '<div class="tvh-vlc-hint-title">VLC started</div>' +
-      '<div class="tvh-vlc-hint-text"><b>Backspace</b> switches TV menu ↔ VLC (video keeps playing). In the menu: <b>Enter</b> opens a page, <b>→</b> goes to the channel list. Start the <b>TVHadmin VLC</b> app on the Pi.</div>';
+      '<div class="tvh-vlc-hint-text"><b>Esc</b> closes VLC and returns to the menu (arrow keys work there). <b>Backspace</b> switches to the menu and keeps the picture. While the picture is up, arrows change channel.</div>';
   } else if (mode === 'helper-missing') {
     body =
       '<div class="tvh-vlc-hint-title">VLC helper not running</div>' +
@@ -1807,7 +1807,21 @@ function init_vlc_hotkey_poll() {
         }
       })
       .catch(function() {});
-  }, 350);
+  }, 200);
+  window.addEventListener('focus', sync_external_tv_mode_from_helper);
+}
+
+function sync_external_tv_mode_from_helper() {
+  if (preview_player_mode() !== 'external') return;
+  var helper = vlc_helper_base();
+  if (!helper) return;
+  if (sessionStorage.getItem('external_tv_mode') !== 'video') return;
+  fetch(helper + '/health', { method: 'GET', mode: 'cors', cache: 'no-store' })
+    .then(function(response) { return response.ok ? response.json() : null; })
+    .then(function(data) {
+      if (data && data.mode === 'menu') enter_external_tv_menu_mode();
+    })
+    .catch(function() {});
 }
 
 function is_menu_overlay_open() {
@@ -1893,7 +1907,21 @@ function handle_menu_overlay_keydown(e) {
   return true;
 }
 
+function handle_escape_closes_vlc(e) {
+  if (!e || e.ctrlKey || e.altKey || e.metaKey) return false;
+  if (e.key !== 'Escape' && e.keyCode !== 27) return false;
+  if (e.target && e.target.matches && e.target.matches('input, textarea, select')) return false;
+  if (preview_player_mode() !== 'external' || !vlc_helper_base()) return false;
+  if (sessionStorage.getItem('external_tv_mode') !== 'video' && !is_watch_mode()) return false;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  void vlc_helper_stop();
+  enter_external_tv_menu_mode();
+  return true;
+}
+
 function on_menu_overlay_global_key(e) {
+  if (handle_escape_closes_vlc(e)) return;
   if (e.target && e.target.matches && e.target.matches('input, textarea, select')) {
     if (!is_menu_overlay_open()) return;
   }
@@ -2092,6 +2120,7 @@ function handle_watch_key(key) {
 
 window.zap_watch_channel = zap_watch_channel;
 window.handle_watch_key = handle_watch_key;
+window.enter_external_tv_menu_mode = enter_external_tv_menu_mode;
 
 function play_recording(uuid, title) {
   if (preview_player_mode() === 'external') {
@@ -2144,6 +2173,9 @@ function init_navigation() {
       ['→', short ? 'List' : 'Channel list'],
       [short ? 'Ent' : 'Enter', 'Play']
     ];
+    if (preview_player_mode() === 'external') {
+      keybinds.push(['Esc', short ? 'Close' : 'Close VLC']);
+    }
     const kbEl = document.createElement('div');
     kbEl.className = 'nav_keybinds';
     kbEl.innerHTML = '<div class="nav_keybinds-title">Keys</div>' +
