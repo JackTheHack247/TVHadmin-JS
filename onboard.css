@@ -390,22 +390,26 @@ html.screen-onboard #whatson tr.title-wraps .col_title .epg_title {
 	-webkit-line-clamp: unset;
 }
 
-/* Description: fills whatever height the channel and title give the row (one
-   or two lines) but never makes the row taller itself; fit_onboard_rows()
-   sets its max-height */
+/* Description: two lines of the synopsis, wrapping at a word, filling the column. */
 html.screen-onboard #whatson .list > tbody > tr > td.col_desc {
 	border: 2px solid var(--wb-border) !important;
 	background: var(--wb-content) !important;
+	vertical-align: top;
+}
+
+html.screen-onboard #whatson tbody tr.row_alt {
+	height: auto !important;
 }
 
 html.screen-onboard #whatson .col_desc .epg_subtitle,
 html.screen-onboard #whatson tr.desc-wraps .col_desc .epg_subtitle {
 	display: block;
 	width: 100%;
-	max-height: 24px;
+	max-height: 48px;
+	color: var(--wb-text) !important;
 	white-space: normal !important;
-	overflow-wrap: break-word !important;
-	word-wrap: break-word !important;
+	overflow-wrap: normal !important;
+	word-wrap: normal !important;
 	word-break: normal !important;
 	overflow: hidden;
 }

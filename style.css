@@ -1030,26 +1030,17 @@ a:hover {
 	height: 100%;
 }
 
-#whatson .col_desc .epg_subtitle {
+#whatson .col_desc .epg_subtitle,
+#whatson tr.desc-wraps .col_desc .epg_subtitle {
 	overflow: hidden;
-	white-space: nowrap;
+	white-space: normal;
 	text-overflow: ellipsis;
 	word-break: normal;
 	overflow-wrap: normal;
 	display: block;
 	line-height: 1.25;
 	font-size: clamp(13px, 1vw, 19px);
-	max-height: calc(1.25 * clamp(13px, 1vw, 19px));
-}
-
-#whatson tr.desc-wraps .col_desc .epg_subtitle {
-	white-space: normal;
-	overflow-wrap: break-word;
-	word-break: normal;
-	display: block;
-	overflow: hidden;
-	line-height: 1.25;
-	max-height: calc(2.5 * clamp(13px, 1vw, 19px));
+	max-height: calc(2 * 1.25 * clamp(13px, 1vw, 19px));
 }
 
 #whatson .col_stream {

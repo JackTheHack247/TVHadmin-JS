@@ -2828,9 +2828,41 @@ function epg_title_text(event) {
   return epg_text(event.title) || epg_text(event.disp_title) || '';
 }
 
+function epg_clean_blurb(text, title) {
+  if (!text) return '';
+  text = text.replace(/\s+/g, ' ').trim();
+  var t = (title || '').replace(/\s+/g, ' ').trim();
+  if (t && text.toLowerCase().indexOf(t.toLowerCase()) === 0) {
+    var rest = text.slice(t.length).replace(/^[\s:.\-–—]+/, '').trim();
+    if (rest) text = rest;
+    else return '';
+  }
+  if (t && text.toLowerCase() === t.toLowerCase()) return '';
+  var cut = text.indexOf(': ');
+  if (cut > 0 && cut < 40) {
+    var after = text.slice(cut + 2).trim();
+    if (after.indexOf(' ') !== -1 && after.length > 12) text = after;
+  }
+  return text;
+}
+
 function epg_blurb(event) {
   if (!event) return '';
-  return epg_text(event.summary) || epg_text(event.description) || epg_text(event.subtitle) || '';
+  var title = epg_title_text(event);
+  // Compare the fields after the repeated show name is removed.
+  // Freeview's synopsis is usually summary; description is the long
+  // version when the channel sends one. A longer field that is only
+  // "Abadas" or "Remi Burgz" must not replace the real sentence.
+  var fields = [event.summary, event.description, event.subtitle];
+  var sentence = '';
+  var any = '';
+  for (var i = 0; i < fields.length; i++) {
+    var text = epg_clean_blurb(epg_text(fields[i]), title);
+    if (!text) continue;
+    if (text.length > any.length) any = text;
+    if (text.indexOf(' ') !== -1 && text.length > 12 && text.length > sentence.length) sentence = text;
+  }
+  return sentence || any;
 }
 
 function epg_event_is_now(event, now) {
@@ -2841,45 +2873,47 @@ function epg_event_is_now(event, now) {
   return start <= now && stop > now;
 }
 
+function epg_norm_name(value) {
+  return String(value || '').toLowerCase()
+    .replace(/\b(hd|sd|uk|england|wales|scotland)\b/g, '')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
 async function get_epg_now(channel) {
   var channelParam = '';
   if (channel) channelParam = '&channel=' + encodeURIComponent(channel);
+  var epg = await fetch_json('/api/epg/events/grid?mode=now&limit=2000' + channelParam);
+  var entries = epg && epg.entries ? epg.entries : [];
+  if (entries.length) return entries;
+
   var now = Math.floor(Date.now() / 1000);
-
-  function current_only(epg) {
-    var entries = epg && epg.entries ? epg.entries : [];
-    var on = [];
-    for (var i = 0; i < entries.length; i++) {
-      if (epg_event_is_now(entries[i], now)) on.push(entries[i]);
-    }
-    return on;
-  }
-
-  // One small "on now" query. A 9999-row dump blocks the Pi and comes back empty of titles.
-  var epg = await fetch_json('/api/epg/events/grid?mode=now&limit=400' + channelParam);
-  var on = current_only(epg);
-  if (on.length) return on;
-
   var filter = '[{"field":"stop","type":"numeric","value":"' + now + '","comparison":"gt"},{"field":"start","type":"numeric","value":"' + now + '","comparison":"lte"}]';
-  epg = await fetch_json('/api/epg/events/grid?limit=400&filter=' + encodeURIComponent(filter) + channelParam);
-  return current_only(epg);
+  epg = await fetch_json('/api/epg/events/grid?limit=2000&filter=' + filter + channelParam);
+  return epg && epg.entries ? epg.entries : [];
 }
 
 function find_epg_now_event(events, channel, displayName) {
   if (!events || !events.length || !channel) return null;
   var now = Date.now() / 1000;
   var clean = channel_name_only(displayName || channel.name || '');
-  var uuid = channel.uuid ? String(channel.uuid) : '';
+  var uuid = channel.uuid ? String(channel.uuid).toLowerCase() : '';
+  var number = channel.number != null && channel.number !== '' ? String(channel.number) : '';
+  var want = {};
+  [channel.name, clean, displayName].forEach(function(n) {
+    var k = epg_norm_name(n);
+    if (k) want[k] = 1;
+  });
   var best = null;
   events.forEach(function(e) {
-    var id = String(e.channelUuid || e.channelUUID || e.channel_uuid || '');
+    var id = String(e.channelUuid || e.channelUUID || e.channel_uuid || '').toLowerCase();
     var ename = epg_text(e.channelName) || epg_text(e.channelname) || (typeof e.channel === 'string' ? e.channel : '');
+    var key = epg_norm_name(ename);
+    var enumber = e.channelNumber != null && e.channelNumber !== '' ? String(e.channelNumber) : '';
     var matches = (uuid && id && id === uuid) ||
-      (channel.name && ename === channel.name) ||
-      (clean && ename === clean) ||
-      (displayName && ename === displayName);
+      (key && want[key]) ||
+      (number && enumber && number === enumber);
     if (!matches) return;
-    if (!epg_event_is_now(e, now)) return;
+    if (e.start != null && e.stop != null && !epg_event_is_now(e, now)) return;
     if (!best || e.start > best.start) best = e;
   });
   return best;

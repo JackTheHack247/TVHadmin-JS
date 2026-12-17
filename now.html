@@ -107,44 +107,19 @@
     if (head) head.colSpan = 4;
   }
 
-  // Description takes whatever width is left after progress, channel and title.
-  function fit_onboard_desc_col() {
-    if (!is_onboard_screen()) return;
-    var table = document.getElementById('list');
-    if (!table) return;
-    var row = table.querySelector('tbody tr.row_alt');
-    if (!row) return;
-    var used = 0;
-    ['col_duration', 'col_channel', 'col_title'].forEach(function(cls) {
-      var cell = row.querySelector('td.' + cls);
-      if (cell) used += cell.offsetWidth;
-    });
-    var descW = Math.max(80, table.clientWidth - used);
-    var descCol = table.querySelector('col.whatson-col-desc');
-    if (descCol) descCol.style.width = descW + 'px';
-    var cells = table.querySelectorAll('td.col_desc');
-    for (var i = 0; i < cells.length; i++) cells[i].style.width = descW + 'px';
-  }
-
-  // Onboard: the progress bar fills its cell and the description shows as many
-  // lines as the channel/title made the row, without making the row taller.
+  // Onboard: the progress bar matches the row. The description keeps its own
+  // two lines — squeezing it to the channel height was cutting the synopsis off.
   function fit_onboard_rows() {
-    fit_onboard_desc_col();
+    if (!is_onboard_screen()) return;
     var rows = document.querySelectorAll('#whatson #list tbody tr.row_alt');
-    var parts = [];
     rows.forEach(function(row) {
       var bar = row.querySelector('table.percent');
       var desc = row.querySelector('.col_desc .epg_subtitle');
-      if (bar) bar.style.height = '0px';
-      if (desc) desc.style.maxHeight = '24px';
-      parts.push([row, bar, desc]);
-    });
-    parts.forEach(function(p) {
-      var cell = p[0].querySelector('td.col_channel') || p[0].querySelector('td.col_title');
-      if (!cell) return;
-      var inner = cell.clientHeight;
-      if (p[1]) p[1].style.height = inner + 'px';
-      if (p[2]) p[2].style.maxHeight = Math.max(24, Math.floor((inner - 4) / 24) * 24) + 'px';
+      if (desc) desc.style.maxHeight = '';
+      if (!bar) return;
+      var cell = row.querySelector('td.col_desc') || row.querySelector('td.col_channel');
+      var inner = cell ? cell.clientHeight : 48;
+      bar.style.height = Math.max(24, inner) + 'px';
     });
   }
 
