@@ -734,7 +734,35 @@ function service_is_mapped(s) {
   return true;
 }
 
+async function create_radio_channel(conf) {
+  var saved = '';
+  try { saved = sessionStorage.getItem('radio_create_api') || ''; } catch (e) {}
+  if (saved === 'none') return false;
+  var confBody = 'conf=' + encodeURIComponent(JSON.stringify(conf));
+  var paths = saved ? [saved] : ['/api/channel/create', '/api/idnode/create'];
+  for (var i = 0; i < paths.length; i++) {
+    var path = paths[i];
+    var body = path.indexOf('idnode') === -1 ? confBody : ('class=channel&' + confBody);
+    try {
+      var response = await fetch(api_url(path), Object.assign({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: body
+      }, fetch_opts()));
+      if (response.ok) {
+        try { sessionStorage.setItem('radio_create_api', path); } catch (e) {}
+        return true;
+      }
+    } catch (e) {}
+  }
+  try { sessionStorage.setItem('radio_create_api', 'none'); } catch (e) {}
+  return false;
+}
+
 async function ensure_radio_channels() {
+  var saved = '';
+  try { saved = sessionStorage.getItem('radio_create_api') || ''; } catch (e) {}
+  if (saved === 'none') return 0;
   const json = await fetch_json('/api/mpegts/service/grid?limit=9999');
   if (!json || !json.entries) return 0;
   const unmapped = json.entries.filter(function(s) {
@@ -748,14 +776,8 @@ async function ensure_radio_channels() {
     var s = unmapped[i];
     var conf = { enabled: true, name: s.svcname || s.name || 'Radio', services: [s.uuid] };
     if (radio_tag_ids.length) conf.tags = [radio_tag_ids[0]];
-    try {
-      const response = await fetch(api_url('/api/idnode/create'), Object.assign({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'class=channel&conf=' + encodeURIComponent(JSON.stringify(conf))
-      }, fetch_opts()));
-      if (response.ok) created++;
-    } catch (e) {}
+    if (await create_radio_channel(conf)) created++;
+    else break;
   }
   return created;
 }
