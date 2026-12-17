@@ -491,7 +491,7 @@ _launch_lock = threading.Lock()
 
 
 def stop_vlc():
-    """Close VLC completely and wait until it has gone."""
+    """Close VLC. Do not wait several seconds — Play was stuck behind this."""
     global _vlc_proc
     if _play_backend:
         _play_backend.stop()
@@ -500,21 +500,11 @@ def stop_vlc():
     if proc and proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=3)
+            proc.wait(timeout=0.4)
         except subprocess.TimeoutExpired:
             proc.kill()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                pass
     if _ok(["pgrep", "-x", "vlc"]):
-        _ok(["pkill", "-TERM", "-x", "vlc"])
-        deadline = time.time() + 3
-        while time.time() < deadline and _ok(["pgrep", "-x", "vlc"]):
-            time.sleep(0.1)
-        if _ok(["pgrep", "-x", "vlc"]):
-            _ok(["pkill", "-KILL", "-x", "vlc"])
-            time.sleep(0.3)
+        _ok(["pkill", "-KILL", "-x", "vlc"])
 
 
 VLC_PLUGIN_DIRS = [
@@ -1004,16 +994,14 @@ class Handler(BaseHTTPRequestHandler):
         if not url_is_allowed(url):
             self._json(403, {"ok": False, "error": "url not allowed"})
             return
-        try:
-            launch_vlc(url, title=title, fullscreen=fullscreen, small_screen=small_screen, radio=radio)
-        except FileNotFoundError:
-            self._json(500, {"ok": False, "error": "vlc not found in PATH"})
-            return
-        except Exception as exc:
-            self._json(500, {"ok": False, "error": str(exc)})
-            return
+        def run():
+            try:
+                launch_vlc(url, title=title, fullscreen=fullscreen, small_screen=small_screen, radio=radio)
+                log_event("Playing in VLC%s: %s" % (" (radio)" if radio else "", title or url[:80]))
+            except Exception as exc:
+                log_event("Play failed: %s" % exc)
         set_tv_ui_mode("video")
-        log_event("Playing in VLC%s: %s" % (" (radio)" if radio else "", title or url[:80]))
+        threading.Thread(target=run, daemon=True).start()
         self._json(200, {"ok": True})
 
     def do_GET(self):

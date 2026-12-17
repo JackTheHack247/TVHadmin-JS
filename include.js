@@ -411,15 +411,33 @@ function sync_layout_for_preview_player() {
   else document.body.classList.remove('layout-no-preview');
 }
 
-function show_tvh_error(message) {
-  if (document.getElementById('tvh-error-banner')) {
-    document.getElementById('tvh-error-banner').textContent = message;
-    return;
+var _tvh_error_timer = null;
+
+function clear_tvh_error() {
+  if (_tvh_error_timer) {
+    clearTimeout(_tvh_error_timer);
+    _tvh_error_timer = null;
   }
-  const banner = document.createElement('div');
-  banner.id = 'tvh-error-banner';
-  banner.textContent = message;
-  document.body.appendChild(banner);
+  var el = document.getElementById('tvh-error-banner');
+  if (el) el.remove();
+}
+
+function show_tvh_error(message, delay) {
+  if (_tvh_error_timer) clearTimeout(_tvh_error_timer);
+  function paint() {
+    _tvh_error_timer = null;
+    var el = document.getElementById('tvh-error-banner');
+    if (el) {
+      el.textContent = message;
+      return;
+    }
+    el = document.createElement('div');
+    el.id = 'tvh-error-banner';
+    el.textContent = message;
+    document.body.appendChild(el);
+  }
+  if (delay) _tvh_error_timer = setTimeout(paint, delay);
+  else paint();
 }
 
 async function check_tvh_connection() {
@@ -429,18 +447,20 @@ async function check_tvh_connection() {
   }
   try {
     const response = await fetch(api_url('/api/serverinfo'), fetch_opts());
+    if (response.ok) {
+      clear_tvh_error();
+      return true;
+    }
+    // The guide often still loads. Only show this if nothing else arrives.
     if (response.status === 401 || response.status === 403) {
       const base = get_api_base() || location.origin;
-      show_tvh_error('Not logged in to TVHeadend. Open ' + base + ' in this browser, sign in, then reload TVHadmin.');
+      show_tvh_error('Not logged in to TVHeadend. Open ' + base + ' in this browser, sign in, then reload TVHadmin.', 4000);
       return false;
     }
-    if (!response.ok) {
-      show_tvh_error('TVHeadend returned HTTP ' + response.status + '. Check you are using http://SERVER:9981/static/TVHadmin-JS/TVHadmin.html');
-      return false;
-    }
-    return true;
+    show_tvh_error('TVHeadend returned HTTP ' + response.status + '. Check you are using http://SERVER:9981/static/TVHadmin-JS/TVHadmin.html', 4000);
+    return false;
   } catch (e) {
-    show_tvh_error('Cannot reach TVHeadend. Check the server is running and the URL in Config is correct.');
+    show_tvh_error('Cannot reach TVHeadend. Check the server is running and the URL in Config is correct.', 4000);
     return false;
   }
 }
@@ -1221,39 +1241,9 @@ function parse_m3u_stream_url(body) {
 }
 
 async function resolve_play_ticket_url(uuid, type, profile, title) {
-  const playUrl = build_ticket_play_url(uuid, type, profile, title);
-  if (!playUrl || !tvh_configured()) return playUrl;
-  const abs = absolute_stream_url(playUrl);
-  try {
-    const response = await fetch(abs, Object.assign({
-      method: 'GET',
-      redirect: 'follow',
-      cache: 'no-store'
-    }, fetch_opts()));
-    if (!response.ok) {
-      log_preview_issue('ticket', 'HTTP ' + response.status, abs);
-      return playUrl;
-    }
-    const ctype = (response.headers.get('content-type') || '').toLowerCase();
-    if (ctype.indexOf('mpegurl') !== -1 || ctype.indexOf('m3u') !== -1 || ctype.indexOf('text') !== -1) {
-      const text = await response.text();
-      const fromM3u = parse_m3u_stream_url(text);
-      if (fromM3u) return fromM3u;
-    } else {
-      // A live stream: stop downloading it, the player opens its own connection.
-      try { if (response.body && response.body.cancel) response.body.cancel(); } catch (e) {}
-    }
-    if (ctype.indexOf('octet-stream') !== -1 || ctype.indexOf('mp2t') !== -1 ||
-        ctype.indexOf('video') !== -1 || ctype.indexOf('audio') !== -1) {
-      return playUrl;
-    }
-    if (response.url && response.url !== abs && /\/stream\//i.test(response.url)) {
-      return response.url;
-    }
-  } catch (e) {
-    log_preview_issue('ticket', 'resolve: ' + (e.message || e), abs);
-  }
-  return playUrl;
+  // VLC opens this itself. Fetching it here downloads the live picture and
+  // holds the only connection, so the guide never gets titles and Play waits.
+  return build_ticket_play_url(uuid, type, profile, title);
 }
 
 function play_preview(video, name, url, seekTime, uuid, forceProfile) {
@@ -1964,17 +1954,18 @@ function init_menu_overlay() {
 }
 
 async function play_in_external_vlc(uuid, name, type, forceProfile) {
-  await ensure_stream_profile();
   type = type || 'channel';
-  var profileName = type !== 'recording' ? pick_vlc_stream_profile(name, uuid) : '';
-  if (forceProfile) profileName = forceProfile;
+  var profileName = forceProfile || '';
+  if (!profileName && type !== 'recording') {
+    profileName = pick_vlc_stream_profile(name, uuid) || 'pass';
+  }
   const title = name || '';
-  const url = await resolve_play_ticket_url(uuid, type, profileName, title);
+  const url = build_ticket_play_url(uuid, type, profileName, title);
   if (!url) return;
   store_preview_channel(uuid, name, url, 0, type);
   close_menu_overlay();
-  await launch_external_vlc(url, name, is_radio_channel(name, uuid));
   enter_external_tv_video_mode();
+  await launch_external_vlc(url, name, is_radio_channel(name, uuid));
   if (type === 'channel') {
     var ch = channel_info_cache[uuid] || { uuid: uuid, name: name };
     void live_watch_osd(ch, name);
@@ -2819,40 +2810,76 @@ async function get_epg(channel, start, to) {
   return epg.entries;
 }
 
+function epg_text(value) {
+  if (!value) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'object') {
+    if (typeof value.eng === 'string' && value.eng) return value.eng.trim();
+    var keys = Object.keys(value);
+    for (var i = 0; i < keys.length; i++) {
+      if (typeof value[keys[i]] === 'string' && value[keys[i]]) return value[keys[i]].trim();
+    }
+  }
+  return '';
+}
+
+function epg_title_text(event) {
+  if (!event) return '';
+  return epg_text(event.title) || epg_text(event.disp_title) || '';
+}
+
+function epg_blurb(event) {
+  if (!event) return '';
+  return epg_text(event.summary) || epg_text(event.description) || epg_text(event.subtitle) || '';
+}
+
+function epg_event_is_now(event, now) {
+  if (!event) return false;
+  var start = Number(event.start);
+  var stop = Number(event.stop);
+  if (!isFinite(start) || !isFinite(stop) || stop <= start) return false;
+  return start <= now && stop > now;
+}
+
 async function get_epg_now(channel) {
   var channelParam = '';
   if (channel) channelParam = '&channel=' + encodeURIComponent(channel);
-
-  var epg = await fetch_json('/api/epg/events/grid?mode=now&limit=9999' + channelParam);
-  if (epg && epg.entries && epg.entries.length) return epg.entries;
-
   var now = Math.floor(Date.now() / 1000);
-  var filter = '[{"field":"stop","type":"numeric","value":"' + now + '","comparison":"gt"},{"field":"start","type":"numeric","value":"' + now + '","comparison":"lte"}]';
-  epg = await fetch_json('/api/epg/events/grid?limit=9999&filter=' + filter + channelParam);
-  if (epg && epg.entries && epg.entries.length) return epg.entries;
 
-  var windowStart = now - 7200;
-  var windowEnd = now + 7200;
-  filter = '[{"field":"stop","type":"numeric","value":"' + windowStart + '","comparison":"gt"},{"field":"start","type":"numeric","value":"' + windowEnd + '","comparison":"lt"}]';
-  epg = await fetch_json('/api/epg/events/grid?limit=9999&filter=' + filter + channelParam);
-  if (!epg || !epg.entries) return [];
-  return epg.entries.filter(function(e) {
-    return e.start <= now && e.stop > now;
-  });
+  function current_only(epg) {
+    var entries = epg && epg.entries ? epg.entries : [];
+    var on = [];
+    for (var i = 0; i < entries.length; i++) {
+      if (epg_event_is_now(entries[i], now)) on.push(entries[i]);
+    }
+    return on;
+  }
+
+  // One small "on now" query. A 9999-row dump blocks the Pi and comes back empty of titles.
+  var epg = await fetch_json('/api/epg/events/grid?mode=now&limit=400' + channelParam);
+  var on = current_only(epg);
+  if (on.length) return on;
+
+  var filter = '[{"field":"stop","type":"numeric","value":"' + now + '","comparison":"gt"},{"field":"start","type":"numeric","value":"' + now + '","comparison":"lte"}]';
+  epg = await fetch_json('/api/epg/events/grid?limit=400&filter=' + encodeURIComponent(filter) + channelParam);
+  return current_only(epg);
 }
 
 function find_epg_now_event(events, channel, displayName) {
   if (!events || !events.length || !channel) return null;
   var now = Date.now() / 1000;
   var clean = channel_name_only(displayName || channel.name || '');
+  var uuid = channel.uuid ? String(channel.uuid) : '';
   var best = null;
   events.forEach(function(e) {
-    var matches = (channel.uuid && e.channelUuid === channel.uuid) ||
-      (channel.name && e.channelName === channel.name) ||
-      (clean && e.channelName === clean) ||
-      (displayName && e.channelName === displayName);
+    var id = String(e.channelUuid || e.channelUUID || e.channel_uuid || '');
+    var ename = epg_text(e.channelName) || epg_text(e.channelname) || (typeof e.channel === 'string' ? e.channel : '');
+    var matches = (uuid && id && id === uuid) ||
+      (channel.name && ename === channel.name) ||
+      (clean && ename === clean) ||
+      (displayName && ename === displayName);
     if (!matches) return;
-    if (e.start > now || e.stop <= now) return;
+    if (!epg_event_is_now(e, now)) return;
     if (!best || e.start > best.start) best = e;
   });
   return best;
@@ -2928,6 +2955,7 @@ async function get_recordings(sort) {
 
 async function get_channels(sort) {
   const json = await fetch_json("/api/channel/grid?limit=9999");
+  if (json) clear_tvh_error();
   let channels = [];
   if (json && json.entries) {
     channels = json.entries;

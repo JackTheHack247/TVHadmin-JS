@@ -165,21 +165,19 @@
       if (e) {
 	var start = timefmt.format(e.start*1000);
 	var end = timefmt.format(e.stop*1000);
-	var summ = '';
-	if (e.summary) summ = e.summary;
-	else if (e.description) summ = e.description;
-	else if (e.subtitle) summ = e.subtitle;
+	var titleText = epg_title_text(e);
+	var summ = epg_blurb(e);
 	var s = `<td class='col_duration'>` +
 		    `<table class='percent'><tr>` +
 		    `<td class='elapsed' data-start='${e.start}' data-stop=${e.stop}><img src='images/spacer.gif' width=1 height=1 alt=''></td>` +
 		    `<td class='remaining'><img src='images/spacer.gif' width=1 height=1 alt=''></td></tr></table></td>` +
 		    `<td class='col_channel'><div class='channel_name'>`;
 	if (cookies.ICONS && c.icon_public_url) {
-          s += `<img src="${tvh_url(c.icon_public_url)}" class="channel-icon" alt="${name}" title="${name}">`;
+          s += `<img src="${tvh_url(c.icon_public_url)}" class="channel-icon" alt="${escape_html_text(name)}" title="${escape_html_text(name)}">`;
         }
-	else s += `<span class="channel_label">${name}</span>`;
-	s += `</div></td><td class='col_title'>` + whatson_epg_title_html(e.title) + `</td>`;
-	s += summ ? `<td class='col_desc'><div class='epg_subtitle'>${summ}</div></td>` : `<td class='col_desc'></td>`;
+	else s += `<span class="channel_label">${escape_html_text(name)}</span>`;
+	s += `</div></td><td class='col_title'>` + whatson_epg_title_html(titleText) + `</td>`;
+	s += summ ? `<td class='col_desc'><div class='epg_subtitle'>${escape_html_text(summ)}</div></td>` : `<td class='col_desc'></td>`;
       }
       else {
         var s = `<td class='col_duration'></td><td class='col_channel'><div class='channel_name'>`;
@@ -195,7 +193,7 @@
       row.dataset.name = name;
       if (e) {
         row.dataset.eventId = e.eventId;
-        row.dataset.eventTitle = e.title;
+        row.dataset.eventTitle = titleText;
         row.dataset.eventSubtitle = summ || '';
       }
       row.innerHTML = s;
@@ -278,7 +276,7 @@
     document.getElementById("mediatags").innerHTML = build_tag_checkboxes('Now_');
     strip_onboard_play_col();
 
-    update(1);
+    await update(1);
     init_content_keyboard({
       getItems: function() {
         return Array.from(document.querySelectorAll('#whatson #list tbody tr.row_alt'));
@@ -293,7 +291,7 @@
         if (row && !ev.target.closest('a')) play_now_row(row);
       });
     }
-    if (channels.length && sessionStorage.getItem('preview_active') !== '1') {
+    if (preview_player_mode() !== 'external' && channels.length && sessionStorage.getItem('preview_active') !== '1') {
       for (const c of channels) {
         if (channel_visible(c, media)) {
           preview_channel(c.uuid, lcn ? (c.number + ' ' + c.name) : c.name);
