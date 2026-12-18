@@ -124,18 +124,31 @@
   }
 
   async function update(first) {
-    var events = await get_epg_now('');
     var table = document.getElementById("list").getElementsByTagName('tbody')[0];
+    if (first && !table.children.length) {
+      for (const c of channels) {
+        if (!channel_visible(c, media)) continue;
+        var blank = table.insertRow(-1);
+        blank.className = 'row_alt';
+        var blankName = lcn ? (c.number + ' ' + c.name) : c.name;
+        blank.dataset.uuid = c.uuid;
+        blank.dataset.name = blankName;
+        blank.innerHTML = "<td class='col_duration'></td><td class='col_channel'><div class='channel_name'><span class='channel_label'>" +
+          escape_html_text(blankName) + "</span></div></td><td class='col_title'></td><td class='col_desc'></td>";
+      }
+      refresh_content_rows();
+    }
+    var events = await get_epg_now('');
     var i = 0;
     for (const c of channels) {
       if (!channel_visible(c, media)) continue;
       if (lcn) var name = `${c.number} ${c.name}`;
       else var name = c.name;
-      if (first) {
-        var row = table.insertRow(-1);
+      var row = table.children[i];
+      if (!row) {
+        row = table.insertRow(-1);
         row.className = 'row_alt';
       }
-      else var row = table.children[i];
       var e = find_epg_now_event(events, c, name);
       if (e) {
 	var start = timefmt.format(e.start*1000);
@@ -181,6 +194,7 @@
         'No channels found' +
         '</td>';
     }
+    refresh_content_rows();
     sync_whatson_row_lines();
     updateTimeline()
   }
@@ -251,7 +265,7 @@
     document.getElementById("mediatags").innerHTML = build_tag_checkboxes('Now_');
     strip_onboard_play_col();
 
-    await update(1);
+    var loading = update(1);
     init_content_keyboard({
       getItems: function() {
         return Array.from(document.querySelectorAll('#whatson #list tbody tr.row_alt'));

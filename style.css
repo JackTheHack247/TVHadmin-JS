@@ -1313,10 +1313,14 @@ a:hover {
 }
 
 #whatson tr.content-selected td,
-#timeline tr.content-selected td,
 #config tr.content-selected td,
 #content tr.rec-selected td {
 	box-shadow: inset 0 0 0 2px var(--wb-active);
+}
+
+#timeline tr.content-selected {
+	outline: 2px solid var(--wb-active);
+	outline-offset: -2px;
 }
 
 #content tr.content-selected td:not(.col_action) {
